@@ -16,7 +16,7 @@ WeChatApis.payment()
 
 ## Settings UI Boundary
 
-模块设置入口通过 `hooks/api/ui/SettingsInjector` 注入到微信设置页。`main` 和 `alt-entry` 当前使用同一套入口：微信设置页入口，以及按入口设置开关启用的 LauncherUI 右上角加号菜单和长按右上角加号入口。点击任一入口后只调用 `ui/SettingsUI.show(context)`，再由 `ui/miuix/MiuixSettingsPage.kt` 把 Miuix Compose 页面嵌入当前微信 `Activity`。入口对象仍是 `MiuixSettingsPage`；顶层页面函数拆在同包的 `MiuixSettingsPagePart*.kt`，避免 `MiuixSettingsPageKt` 超过 JVM 类文件上限。
+模块设置入口通过 `hooks/api/ui/SettingsInjector` 注入到微信设置页。`main` 和 `alt-entry` 当前使用同一套入口：微信设置页入口，以及按入口设置开关启用的 LauncherUI 右上角加号菜单和长按右上角加号入口。点击任一入口后只调用 `ui/SettingsUI.show(context)`，再由 `ui/miuix/MiuixSettingsPage.kt` 把 Miuix Compose 页面嵌入当前微信 `Activity`。
 
 微信设置页入口必须在 `Hchat-Init` 功能安装阶段尽早安装，不等待普通 `DexInstallScheduler` 队列或 `DexReady` 补装，避免微信设置页 UI 已构建后入口才补 Hook 导致偶发不显示。入口定位和安装仍通过 `DexInstallScheduler.runDexKitTask(...)` 与其它共享 `DexKitBridge` 查询串行执行，不能再启动独立线程并发进入 DexKit。
 
@@ -38,7 +38,7 @@ WeChatApis.payment()
 - 不要从功能代码启动模块 app 的 Activity。
 - 不要用 `Dialog` / `AlertDialog` / feature-local floating view 做功能设置页；当前唯一例外是脚本插件 README 说明窗口，它只是轻量文档弹窗，不承载配置流程。
 - 不要在 `FeatureSettingsProvider` 里恢复 `showDetail(Context)`；Provider 只提供 `featureId/title/subtitle/category` 元信息。
-- 新增功能设置页要接入同包 `FeatureSettingsPage(...)` 的 `featureId()` 分支。这个函数是 `internal`，目前在 `MiuixSettingsPagePart*.kt`。
+- 新增功能设置页要接入 `MiuixSettingsPage.FeatureSettingsPage(...)` 的 `featureId()` 分支。
 - 页面内二级选择统一用 `OptionPickerPage` / `ContactPickerPage`，不要在功能页里手写新选择弹窗；群成员这类共享联系人选择器无法覆盖的场景才使用专用选择页。
 - 设置 UI 里需要联系人数据时优先复用 `ContactPickerPage`，不要每个功能重复查好友、群聊、公众号和头像。
 - 主设置页底部导航统一由 `MiuixSettingsPage.kt` 管理，四个 tab 是 实用、娱乐、插件、设置，右侧最后一个 tab 固定为 设置。
@@ -182,6 +182,7 @@ boolean custom = WeChatApis.message().sender().sendTextWithAtList(
 实现证据：
 
 - `NetSceneSendMsg(String, String, int, int, Object)` 在 `flag & 1` 且 `Object instanceof HashMap` 时把 `HashMap` 合并进 `<msgsource>`。
+- 官方微信 8.0.80 的文本请求构造器在 `sourceArgs` 后增加 `String msgSource`；普通文本请求的调用点将该尾参设为 `null`。实现保留旧五参构造器，并按精确参数类型匹配五参或六参签名。
 - 微信 `ChatFooter/AtSomeOneHelper` 在 8.0.49、8.0.58、8.0.72、8.0.74 中均生成 `atuserlist -> <![CDATA[wxid1,wxid2]]>`。
 - 文本显示格式使用 `@显示名\u2005`，其中 `\u2005` 是微信自己用于 @ 后分隔的空白字符。
 - @ 全体使用 `notify@all` 作为 `atuserlist` 值；是否具备 @ 全体权限由微信自身处理。
@@ -711,6 +712,7 @@ WeChatSnsPostObserver.Subscription subscription =
 - 原生刷新以 `MicroMsg.NetSceneSnsTimeLine` 锁定时间线请求类，只接受 `(long,long,int)` 构造，并以 `(0L,0L,0)` 创建首页下拉刷新请求后交给公共网络 API。两个 `long` 同时为 0 表示首页，第三参数为 1 才是上拉方向。
 - 点赞方法横向确认：8.0.49=`w5.k`、8.0.58=`b6.l`、8.0.66=`d6.m`、8.0.68/72/74=`d6.n`、8.0.76=`d6.m`；刷新请求横向确认：8.0.49=`c3(JJI)`、8.0.58=`g3(JJI)`、8.0.66/68/72/74/76=`h3(JJI)`。运行时不固定这些混淆名，定位结果统一写入 `DexMethodCache`。
 - 实况发布使用 `UploadPackHelper(54, context)`，通过同时包含 `setUploadList` 与 `livePhotoElement != null >> path:` 的方法定位原生媒体列表入口，再从该方法使用的字段类中按 `(String,int)` 构造、自类型实况子字段和 `m/p/t` 字段结构确认上传元素。公开 API 可直接接收包含静态图和内嵌视频的 Android Motion Photo 文件，优先读取 XMP 偏移并以经过 `ftyp`、`moov`、`mdat` 校验的 MP4 盒结构拆分到缓存；旧的封面加视频双路径重载继续兼容，多项接口最多接收 9 项。静态封面元素类型为 `2`，配套视频元素类型为 `6`，视频只按微信原生提交链路设置缩略图路径、实况类型 `54` 和封面时间戳后挂到对应封面的实况子字段；不能额外把视频尺寸和文件大小写入原生未设置的 `g/h/i` 字段。原生 `setUploadList(List)` 在 8.0.58、8.0.66、8.0.68、8.0.72、8.0.74、8.0.76 均逐项检查实况子元素并保留列表索引，因此支持同一条内多个实况及实况/静态封面混排；8.0.49 没有原生实况编辑与上传入口，多项接口降级为静态图文，单张旧接口仍返回 `false`。方法和元素类按微信运行时 key 缓存，不固定混淆名称。
+- `uploadTextAndVideo(...)` 同时接受旧版四个 `String` 参数与新版五个 `String` 参数的视频 helper，定位时要求方法声明在 UploadPackHelper、返回 `boolean` 且所有参数精确为 `String`；两组锚点均成功查询后合并候选，只接受唯一结果。五参适配按微信 8.0.80 `SightWidget.commitDone` 普通调用点传入的空字符串填充第五项；缓存恢复会核验 owner、返回类型和完整参数结构，错误签名拒绝缓存。旧版缓存会重新定位；只有找到唯一有效方法才记录新版本，失败时保留原有有效方法并允许后续显式重试。
 - `observePosts(...)` 只 Hook SNS 时间线写入使用的 `(long snsId, SnsInfo) -> boolean` `replaceUserBySnsId` 方法并在写入成功后派发，不同时消费数据库 Hook 或 UI 绑定回调。该入口在 8.0.49/58/66/68/72/74/76 分别为 `d2.K5`、`b2.b4`、`c2.y3`、`d2.u3`、`f2.c5`、`f2.Y2`、`f2.C3`，定位结果按运行时 key 缓存。
 - 七个确认版本均保留 `SnsInfo.getTimeLine()` 和 `SnsInfo.convertFrom(ContentValues)`；API 优先调用其自动生成父类的 `convertFrom(ContentValues,boolean)` 安全处理部分字段，再回退单参数方法。
 
