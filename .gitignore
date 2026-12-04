@@ -20,6 +20,7 @@ app/keystore/
 # Generated artifacts
 dist/
 *.apk
+!apps/fcocr/engine/models.apk
 *.aab
 *.ap_
 *.class
@@ -33,6 +34,10 @@ reverse_case/
 *.log
 *.kva
 *.tmp
+plugins/票务监控/.ticket_token
+plugins/票务监控/.wxpusher
+apps/fcocr/app/src/main/assets/license_secret.txt
+.DS_Store
 
 # Temporary media/test output
 tmp_video_frames/

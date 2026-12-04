@@ -14,6 +14,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import de.robv.android.xposed.XC_MethodHook;
 
@@ -82,6 +86,21 @@ public final class WeChatDatabaseListenerApi {
     // One logical operation can traverse wrapper, WCDB and Android SQLite hooks.
     private final ThreadLocal<Integer> mutationDepth = ThreadLocal.withInitial(() -> 0);
     private final ThreadLocal<Integer> queryDepth = ThreadLocal.withInitial(() -> 0);
+    private final ThreadPoolExecutor changeExecutor = new ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(),
+            runnable -> {
+                Thread thread = new Thread(runnable, "HchatDbChange");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private final AtomicLong nextBacklogLogAt = new AtomicLong();
+    private static final int BACKLOG_LOG_THRESHOLD = 256;
+    private static final long BACKLOG_LOG_INTERVAL_MS = 10_000L;
+    private static final int MSG_SOURCE_SCAN_LIMIT = 65_536;
     private volatile boolean installed;
     private volatile int hookedMethodCount;
     private volatile Class<?> hookedWrapperClass;
@@ -390,17 +409,47 @@ public final class WeChatDatabaseListenerApi {
         try {
             byte[] bytes = values.getAsByteArray("lvbuffer");
             if (bytes != null && bytes.length > 0) {
-                String source = extractMsgSource(new String(bytes, StandardCharsets.UTF_8));
+                String source = extractMsgSourceBytes(bytes);
                 if (!TextUtils.isEmpty(source)) return source;
             }
         } catch (Throwable ignored) {
         }
         try {
             Object raw = values.get("lvbuffer");
-            return raw != null ? extractMsgSource(String.valueOf(raw)) : "";
+            if (!(raw instanceof String)) return "";
+            String text = (String) raw;
+            if (text.length() > MSG_SOURCE_SCAN_LIMIT) return "";
+            return extractMsgSource(text);
         } catch (Throwable ignored) {
             return "";
         }
+    }
+
+    private String extractMsgSourceBytes(byte[] bytes) {
+        int start = indexOfAscii(bytes, "<msgsource", 0);
+        if (start < 0) return "";
+        int end = indexOfAscii(bytes, "</msgsource>", start);
+        if (end < 0) return "";
+        end += "</msgsource>".length();
+        if (end > bytes.length || end - start > MSG_SOURCE_SCAN_LIMIT) return "";
+        return extractMsgSource(new String(bytes, start, end - start, StandardCharsets.UTF_8));
+    }
+
+    private static int indexOfAscii(byte[] data, String needle, int from) {
+        byte[] target = needle.getBytes(StandardCharsets.US_ASCII);
+        if (target.length == 0 || from < 0 || from >= data.length) return -1;
+        int last = data.length - target.length;
+        for (int i = from; i <= last; i++) {
+            boolean matched = true;
+            for (int j = 0; j < target.length; j++) {
+                if (data[i + j] != target[j]) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) return i;
+        }
+        return -1;
     }
 
     private String contentValueString(ContentValues values, String key) {
@@ -477,6 +526,23 @@ public final class WeChatDatabaseListenerApi {
     }
 
     private void dispatch(DatabaseChange change) {
+        int queued = changeExecutor.getQueue().size();
+        if (queued >= BACKLOG_LOG_THRESHOLD) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            long next = nextBacklogLogAt.get();
+            if (now >= next && nextBacklogLogAt.compareAndSet(next, now + BACKLOG_LOG_INTERVAL_MS)) {
+                h.Hchat.utils.HLog.e("[WeChatDatabaseListenerApi] 数据库变更队列积压 " + queued
+                        + " 条，回调已离开微信写入线程");
+            }
+        }
+        try {
+            changeExecutor.execute(() -> notifyListeners(change));
+        } catch (Throwable error) {
+            log("数据库变更投递失败: " + error.getMessage());
+        }
+    }
+
+    private void notifyListeners(DatabaseChange change) {
         for (Listener listener : listeners) {
             try {
                 listener.onDatabaseChanged(change);

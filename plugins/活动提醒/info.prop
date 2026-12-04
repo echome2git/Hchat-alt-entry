@@ -1,0 +1,5 @@
+name = 活动提醒
+author = lxc
+version = 1.0.0
+updateTime = 20261007
+process = main

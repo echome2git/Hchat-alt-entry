@@ -147,12 +147,26 @@ public final class WeChatMessageChangeApi {
     }
 
     private WeChatMessage resolveMessage(DatabaseChange change) {
+        if (change.isDelete()) return null;
+        WeChatMessage fromValues = messageFromValues(change);
+        if (canUseValues(change, fromValues)) return fromValues;
         long msgId = resolveMsgId(change);
-        if (msgId > 0 && messageStoreApi != null) {
-            WeChatMessage stored = messageStoreApi.getMessageById(msgId);
+        if (msgId > 0 && messageStoreApi != null && !TextUtils.isEmpty(change.table)) {
+            WeChatMessage stored = messageStoreApi.getMessageByIdInTable(change.table, msgId);
             if (stored != null) return stored;
         }
-        if (change.values == null) return null;
+        return fromValues;
+    }
+
+    private boolean canUseValues(DatabaseChange change, WeChatMessage message) {
+        if (message == null || TextUtils.isEmpty(message.talker) || change.values == null) return false;
+        if (change.isInsert()) return true;
+        return change.values.containsKey("content") && change.values.containsKey("isSend");
+    }
+
+    private WeChatMessage messageFromValues(DatabaseChange change) {
+        if (change == null || change.values == null) return null;
+        long msgId = resolveMsgId(change);
         return new WeChatMessage(
                 msgId,
                 longValue(change.values, "msgSvrId"),

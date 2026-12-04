@@ -1,0 +1,5 @@
+name = 群聊助手
+author = lxc
+version = 2.3.6
+updateTime = 2026-12-03
+process = main

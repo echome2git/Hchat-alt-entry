@@ -29,6 +29,8 @@ public final class WeChatMessageStoreApi {
     private static final String MESSAGE_COLUMNS =
             "msgId, msgSvrId, type, status, isSend, createTime, talker, content, "
                     + "imgPath, reserved, transContent, flag";
+    private static final String RECENT_COLUMNS =
+            "msgId, msgSvrId, type, status, isSend, createTime, talker, content";
 
     private final WeChatDatabaseApi databaseApi;
     private final WeChatAccountApi accountApi;
@@ -118,6 +120,26 @@ public final class WeChatMessageStoreApi {
         }
     }
 
+    public WeChatMessage getMessageById(String talker, long msgId) {
+        if (TextUtils.isEmpty(talker) || msgId <= 0L) return null;
+        String table = messageTable(talker);
+        if (TextUtils.isEmpty(table)) return null;
+        List<WeChatMessage> rows = queryMessages(
+                "SELECT " + lookupColumns() + " FROM " + table + " WHERE msgId=? LIMIT 1",
+                new String[]{String.valueOf(msgId)});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public WeChatMessage getMessageByIdInTable(String table, long msgId) {
+        if (TextUtils.isEmpty(table) || msgId <= 0L) return null;
+        String quoted = quoteMessageTable(table);
+        if (TextUtils.isEmpty(quoted)) return null;
+        List<WeChatMessage> rows = queryMessages(
+                "SELECT " + lookupColumns() + " FROM " + quoted + " WHERE msgId=? LIMIT 1",
+                new String[]{String.valueOf(msgId)});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     public WeChatMessage getMessageById(long msgId) {
         if (msgId <= 0L) return null;
         for (String table : messageTables()) {
@@ -196,15 +218,12 @@ public final class WeChatMessageStoreApi {
         int safeLimit = clamp(limit, 1, 200);
         String table = messageTable(talker);
         if (!TextUtils.isEmpty(table)) {
-            List<WeChatMessage> rows = queryMessages(
-                    "SELECT " + selectColumns() + " FROM " + table
-                            + " ORDER BY createTime DESC, msgId DESC LIMIT ?",
-                    new String[]{String.valueOf(safeLimit)});
+            List<WeChatMessage> rows = queryTalkerRecent(table, talker, safeLimit);
             if (!rows.isEmpty()) return rows;
         }
-        return queryMessages("SELECT " + selectColumns()
-                + " FROM message WHERE talker=? ORDER BY createTime DESC, msgId DESC LIMIT ?",
-                new String[]{talker, String.valueOf(safeLimit)});
+        String message = quoteMessageTable("message");
+        if (TextUtils.isEmpty(message)) return new ArrayList<>();
+        return queryTalkerRecent(message, talker, safeLimit);
     }
 
     public List<WeChatMessage> queryHistoryMsg(String talker, int count) {
@@ -560,8 +579,24 @@ public final class WeChatMessageStoreApi {
         return new ArrayList<>();
     }
 
+    private List<WeChatMessage> queryTalkerRecent(String quotedTable, String talker, int limit) {
+        String[] args = new String[]{talker, String.valueOf(limit)};
+        String order = " WHERE talker=? ORDER BY createTime DESC, msgId DESC LIMIT ?";
+        List<WeChatMessage> rows = queryMessages(
+                "SELECT " + RECENT_COLUMNS + " FROM " + quotedTable + order,
+                args);
+        if (!rows.isEmpty()) return rows;
+        return queryMessages(
+                "SELECT " + selectColumns() + " FROM " + quotedTable + order,
+                args);
+    }
+
     private String selectColumns() {
         return MESSAGE_COLUMNS;
+    }
+
+    private String lookupColumns() {
+        return MESSAGE_COLUMNS + ", msgSource";
     }
 
     private WeChatMessage toMessage(Map<String, Object> row) {

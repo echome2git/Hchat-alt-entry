@@ -12,6 +12,7 @@ class Changes {
 }
 class MessageStore {
     fun getMessageById(id: Long): TestMessage? = null
+    fun getMessageById(talker: String, id: Long): TestMessage? = null
     fun getMessageBySvrId(talker: String, id: Long): TestMessage? = null
     fun getMessageBySvrId(id: Long): TestMessage? = null
 }

@@ -1,0 +1,5 @@
+name = 票务监控
+author = lxc
+version = 1.0.0
+updateTime = 20261021
+process = main

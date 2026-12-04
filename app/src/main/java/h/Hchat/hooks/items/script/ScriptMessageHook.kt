@@ -162,10 +162,14 @@ object ScriptMessageHook {
         val deadline = System.currentTimeMillis() + MEDIA_MESSAGE_WAIT_MS
         var latest = message
         do {
-            val stored = msgId.takeIf { it > 0L }?.let { store.getMessageById(it) }
-                ?: msgSvrId.takeIf { it > 0L && talker.isNotBlank() }
-                    ?.let { store.getMessageBySvrId(talker, it) }
-                ?: msgSvrId.takeIf { it > 0L }?.let { store.getMessageBySvrId(it) }
+            val stored = when {
+                msgId > 0L && talker.isNotBlank() ->
+                    store.getMessageById(talker, msgId) ?: store.getMessageById(msgId)
+                msgId > 0L -> store.getMessageById(msgId)
+                msgSvrId > 0L && talker.isNotBlank() -> store.getMessageBySvrId(talker, msgSvrId)
+                msgSvrId > 0L -> store.getMessageBySvrId(msgSvrId)
+                else -> null
+            }
             if (stored != null) {
                 latest = ScriptMessageBean(stored)
             }
