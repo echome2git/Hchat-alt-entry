@@ -2,6 +2,8 @@ package h.Hchat.hooks.items.script
 
 import android.os.SystemClock
 import h.Hchat.hooks.api.core.WeChatApis
+import h.Hchat.hooks.api.message.WeChatMessageStoreApi
+import h.Hchat.hooks.api.model.WeChatMessage
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.items.shortvideo.FinderMediaDownloadSupport
 import h.Hchat.utils.HLog
@@ -74,7 +76,7 @@ object ScriptMessageHook {
             val image = imageCallback && scriptMessage.isImage()
             val video = videoCallback && scriptMessage.isVideo()
             val finder = finderCallback && scriptMessage.isVideoNumberVideo()
-            dispatchMedia(scriptMessage, image, video, finder)
+            dispatchMedia(scriptMessage, change.databaseChange?.table.orEmpty(), image, video, finder)
             if (handleMessage) dispatchMessageDedup(scriptMessage)
         }
         installed = true
@@ -123,6 +125,7 @@ object ScriptMessageHook {
 
     private fun dispatchMedia(
         message: ScriptMessageBean,
+        table: String,
         image: Boolean,
         video: Boolean,
         finder: Boolean
@@ -131,7 +134,7 @@ object ScriptMessageHook {
         try {
             mediaDispatchExecutor.execute {
                 try {
-                    val stableMessage = resolveStableMediaMessage(message, finder)
+                    val stableMessage = resolveStableMediaMessage(message, table, finder)
                     if (image && stableMessage.isImage()) {
                         ScriptPluginRuntime.dispatchOnImageDownload(stableMessage)
                     }
@@ -152,6 +155,7 @@ object ScriptMessageHook {
 
     private fun resolveStableMediaMessage(
         message: ScriptMessageBean,
+        table: String,
         finder: Boolean
     ): ScriptMessageBean {
         val msgId = message.getMsgId()
@@ -159,17 +163,11 @@ object ScriptMessageHook {
         if (msgId <= 0L && msgSvrId <= 0L) return message
         val store = runCatching { WeChatApis.message().store() }.getOrNull() ?: return message
         val talker = message.getTalker()
+        val writtenTable = table.trim()
         val deadline = System.currentTimeMillis() + MEDIA_MESSAGE_WAIT_MS
         var latest = message
         do {
-            val stored = when {
-                msgId > 0L && talker.isNotBlank() ->
-                    store.getMessageById(talker, msgId) ?: store.getMessageById(msgId)
-                msgId > 0L -> store.getMessageById(msgId)
-                msgSvrId > 0L && talker.isNotBlank() -> store.getMessageBySvrId(talker, msgSvrId)
-                msgSvrId > 0L -> store.getMessageBySvrId(msgSvrId)
-                else -> null
-            }
+            val stored = lookupWrittenTable(store, writtenTable, talker, msgId, msgSvrId)
             if (stored != null) {
                 latest = ScriptMessageBean(stored)
             }
@@ -185,6 +183,24 @@ object ScriptMessageHook {
             }
         } while (true)
         return latest
+    }
+
+    private fun lookupWrittenTable(
+        store: WeChatMessageStoreApi,
+        table: String,
+        talker: String,
+        msgId: Long,
+        msgSvrId: Long
+    ): WeChatMessage? {
+        if (msgId > 0L && table.isNotBlank()) {
+            store.getMessageByIdInTable(table, msgId)?.let { return it }
+        } else if (msgId > 0L && talker.isNotBlank()) {
+            store.getMessageById(talker, msgId)?.let { return it }
+        }
+        if (msgSvrId > 0L && table.isNotBlank()) {
+            return store.getMessageBySvrIdInTable(table, msgSvrId)
+        }
+        return null
     }
 
     private fun isStableMediaMessage(message: ScriptMessageBean, finder: Boolean): Boolean {

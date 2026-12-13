@@ -41,6 +41,9 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     private val executor = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(3), { r ->
         Thread(r, "HchatLinkParse").apply { isDaemon = true }
     }, ThreadPoolExecutor.AbortPolicy())
+    private val writeLookup = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(64), { r ->
+        Thread(r, "HchatLinkParseWrite").apply { isDaemon = true }
+    }, ThreadPoolExecutor.AbortPolicy())
     private val cleaner = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "HchatLinkParseCleanup").apply { isDaemon = true }
     }
@@ -89,6 +92,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     fun destroy() {
         stopped = true
         executor.shutdownNow()
+        writeLookup.shutdownNow()
         cleaner.shutdownNow()
         synchronized(pending) { pending.clear() }
         pendingUploads.clear()
@@ -136,21 +140,35 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
 
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (param.hasThrowable() || stopped) return
-                runCatching {
+                val snapshot = runCatching {
                     val capture = param.getObjectExtra(WRITE_CAPTURE_KEY) as? LinkParseWriteGate.Capture ?: return
-                    LinkParseWriteGate.observe(
-                        result = (param.result as? Number)?.toInt(),
-                        capture = capture,
-                        lookup = { id -> WeChatApis.message().store()?.getMessageById(id) },
-                        accept = ::handleMessage,
-                        onError = { HLog.e("[Hchat:LinkParse] 消息写入观察失败") }
+                    LinkParseWriteGate.snapshot((param.result as? Number)?.toInt(), capture)
+                }.onFailure { HLog.e("[Hchat:LinkParse] 消息写入复制失败", it) }.getOrNull() ?: return
+                try {
+                    writeLookup.execute { lookupWrittenMessage(snapshot) }
+                } catch (rejected: RejectedExecutionException) {
+                    HLog.e(
+                        "[Hchat:LinkParse] 消息写入反查队列已满，已跳过 msgId=${snapshot.id} talker=${snapshot.talker}",
+                        rejected
                     )
-                }.onFailure { HLog.e("[Hchat:LinkParse] 消息写入观察失败", it) }
+                }
             }
         })
         messageWriteHookInstalled = true
         info("[Hchat:LinkParse] 消息写入观察已安装")
         return true
+    }
+
+    private fun lookupWrittenMessage(snapshot: LinkParseWriteGate.Snapshot) {
+        if (stopped) return
+        val message = runCatching {
+            WeChatApis.message().store()?.getMessageById(snapshot.talker, snapshot.id)
+        }.onFailure {
+            HLog.e("[Hchat:LinkParse] 消息写入反查失败 msgId=${snapshot.id} talker=${snapshot.talker}", it)
+        }.getOrNull()
+        LinkParseWriteGate.deliver(snapshot, message, ::handleMessage) {
+            HLog.e("[Hchat:LinkParse] 消息写入观察失败 msgId=${snapshot.id} talker=${snapshot.talker}")
+        }
     }
 
     private fun findMessageWriteMethod(): Method? {

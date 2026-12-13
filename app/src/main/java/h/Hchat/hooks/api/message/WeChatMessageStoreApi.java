@@ -140,6 +140,17 @@ public final class WeChatMessageStoreApi {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    public WeChatMessage getMessageBySvrIdInTable(String table, long msgSvrId) {
+        if (TextUtils.isEmpty(table) || msgSvrId <= 0L) return null;
+        String quoted = quoteMessageTable(table);
+        if (TextUtils.isEmpty(quoted)) return null;
+        List<WeChatMessage> rows = queryMessages(
+                "SELECT " + lookupColumns() + " FROM " + quoted
+                        + " WHERE msgSvrId=? ORDER BY createTime DESC, msgId DESC LIMIT 1",
+                new String[]{String.valueOf(msgSvrId)});
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     public WeChatMessage getMessageById(long msgId) {
         if (msgId <= 0L) return null;
         for (String table : messageTables()) {

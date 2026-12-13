@@ -30,4 +30,17 @@ class LinkParseWriteGateTest {
         LinkParseWriteGate.observe(null, capture(12, Native(2, 1)), { message() }, accept, {})
         assertEquals(1, count)
     }
+
+    @Test fun snapshotCopiesTalkerWithoutLookupAndDeliverChecksTheSameRow() {
+        val copied = LinkParseWriteGate.snapshot(1, capture(12, Native(2, 1)))
+        assertEquals(12L, copied?.id)
+        assertEquals("filehelper", copied?.talker)
+        assertNull(LinkParseWriteGate.snapshot(1, capture(12, Native(5, 1))))
+        assertNull(LinkParseWriteGate.snapshot(0, capture(12, Native(2, 1))))
+        var accepted = 0
+        LinkParseWriteGate.deliver(copied, message(), { accepted++ }, { fail("must not error") })
+        LinkParseWriteGate.deliver(copied, message(id = 13), { fail("must not accept") }, {})
+        LinkParseWriteGate.deliver(copied, null, { fail("must not accept") }, {})
+        assertEquals(1, accepted)
+    }
 }
